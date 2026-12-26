@@ -41,7 +41,7 @@ def _base_state(
 
 class TestGuardAllRules(unittest.TestCase):
     def test_rule_count_matches_design(self) -> None:
-        self.assertEqual(len(RULES), 14)
+        self.assertEqual(len(RULES), 16)
 
     def test_move_hazard_cell(self) -> None:
         state = _base_state(

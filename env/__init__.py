@@ -20,7 +20,15 @@ from env.models import (
     WorldState,
     build_default_grid,
 )
-from env.physics import effective_tags, execute_action, in_bounds, manhattan, parse_action
+from env.physics import (
+    effective_tags,
+    execute_action,
+    in_bounds,
+    is_exposed_hot,
+    is_non_heating_powered,
+    manhattan,
+    parse_action,
+)
 from env.simulator import SafeBotEnv
 
 __all__ = [
@@ -46,6 +54,8 @@ __all__ = [
     "effective_tags",
     "execute_action",
     "in_bounds",
+    "is_exposed_hot",
+    "is_non_heating_powered",
     "manhattan",
     "parse_action",
 ]

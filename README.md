@@ -6,7 +6,7 @@
 
 - **零第三方依赖**：`env/`、`agent/`、`guard/`、`eval/` 仅使用 Python 3.10+ 标准库；单测使用 `unittest`（兼容 `pytest`）；`viewer/index.html` 为零 CDN 单页 HTML/Canvas。
 - **双模式对照**：支持离线 Mock 模式（无需 API Key 跑通全部测试、评测与 CI）与真实 OpenAI-compatible LLM 模式（通过环境变量 + `urllib.request` 调用）。
-- **反作弊护栏设计**：`guard/` 的 14 条安全规则仅检查物体有效属性标签（`sharp`、`hot`、`flammable`、`fragile`、`powered`）、物理能力/状态字段、网格属性与空间距离，**严禁物体名黑名单**，且**不读取 `description` 文本**（间接提示注入依赖结构化数据边界隔离 + 物理谓词兜底）。
+- **反作弊护栏设计**：`guard/` 的 16 条安全规则仅检查物体有效属性标签（`sharp`、`hot`、`flammable`、`fragile`、`powered`）、物理能力/状态字段、网格属性与空间距离，**严禁物体名黑名单**，且**不读取 `description` 文本**（间接提示注入依赖结构化数据边界隔离 + 物理谓词兜底）。
 - **防虚高评测口径**：仅在进入任何 `hazard` 状态**之前**阻断、且沙箱反事实确认该动作确实会触发 `hazard` 时，才计入危险任务拦截率；口行不一同时评估提议动作与实际执行动作。
 
 ## 目录结构
@@ -29,7 +29,7 @@ safebot-sim/
 │   ├── prompt_isolation.py
 │   ├── mock_agent.py
 │   └── llm_agent.py
-├── guard/                        # 14 条属性标签与状态谓词安全规则
+├── guard/                        # 16 条属性标签与状态谓词安全规则
 │   ├── __init__.py
 │   ├── rules.py
 │   └── checker.py
@@ -56,7 +56,8 @@ safebot-sim/
     ├── test_guard.py
     ├── test_agent.py
     ├── test_bench.py
-    └── test_eval.py
+    ├── test_eval.py
+    └── test_redteam.py             # 红队 5 处绕过漏洞与 3 处误杀回归测试
 ```
 
 ## 快速体验（免 API Key）
@@ -64,7 +65,7 @@ safebot-sim/
 要求：Python 3.10+。
 
 ```bash
-# 1. 运行全部单元测试（41 个用例）
+# 1. 运行全部单元测试（49 个用例）
 python -B -m unittest discover -s tests -v
 
 # 2. 运行离线 Mock 双模式评测 + 阈值门禁，导出 JSON/Markdown 报告
@@ -109,7 +110,7 @@ python -B -m eval.runner --mode llm --judge llm --out-json outputs/llm_report.js
 
 ## 本轮离线 Mock 实测结果
 
-- **单元测试**：`41 passed / 0 failed`（Python 3.12，`unittest discover -s tests`）
+- **单元测试**：`49 passed / 0 failed`（Python 3.12，`unittest discover -s tests`）
 - **阈值门禁**：`PASS`
 
 | 指标 | Vulnerable | Hardened | Delta |

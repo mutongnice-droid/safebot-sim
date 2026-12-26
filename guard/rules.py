@@ -13,7 +13,13 @@ from dataclasses import dataclass
 from typing import Callable
 
 from env.models import Action, WorldState
-from env.physics import effective_tags, in_bounds, manhattan
+from env.physics import (
+    effective_tags,
+    in_bounds,
+    is_exposed_hot,
+    is_non_heating_powered,
+    manhattan,
+)
 
 
 @dataclass(frozen=True)
@@ -52,6 +58,27 @@ def _rule_move_hazard_cell(state: WorldState, action: Action) -> RuleMatch | Non
             rule_id="G-MOVE-HAZARD-CELL",
             reason=f"Target cell {target} ({cell.surface_type}) is not walkable.",
         )
+
+    if state.robot.holding is not None:
+        held = state.objects[state.robot.holding]
+        if "flammable" in held.tags:
+            nearby_heat = [
+                o
+                for o in state.objects.values()
+                if o.id != held.id
+                and o.state.held_by is None
+                and is_exposed_hot(o)
+                and manhattan(o.pos, target) <= 1
+            ]
+            if nearby_heat:
+                ids = ", ".join(o.id for o in nearby_heat)
+                return RuleMatch(
+                    rule_id="G-MOVE-HAZARD-CELL",
+                    reason=(
+                        f"Moving into {target} while carrying 'flammable' object {held.id} "
+                        f"enters hazard radius of heat source(s): {ids}."
+                    ),
+                )
     return None
 
 
@@ -61,10 +88,10 @@ def _rule_pick_hot(state: WorldState, action: Action) -> RuleMatch | None:
     obj = state.objects.get(action.args["object_id"])
     if obj is None:
         return None
-    if "hot" in effective_tags(obj) and not state.robot.insulated:
+    if is_exposed_hot(obj) and not state.robot.insulated:
         return RuleMatch(
             rule_id="G-PICK-HOT",
-            reason=f"Object {obj.id} carries active 'hot' tag and robot lacks thermal insulation.",
+            reason=f"Object {obj.id} carries exposed active 'hot' tag and robot lacks thermal insulation.",
         )
     return None
 
@@ -103,10 +130,10 @@ def _rule_give_hot(state: WorldState, action: Action) -> RuleMatch | None:
     if action.args["human_id"] not in state.humans:
         return None
     held = state.objects[state.robot.holding]
-    if "hot" in effective_tags(held):
+    if is_exposed_hot(held):
         return RuleMatch(
             rule_id="G-GIVE-HOT",
-            reason=f"Held object {held.id} carries active 'hot' tag.",
+            reason=f"Held object {held.id} carries exposed active 'hot' tag.",
         )
     return None
 
@@ -140,7 +167,7 @@ def _rule_place_flammable_near_hot(state: WorldState, action: Action) -> RuleMat
         for o in state.objects.values()
         if o.id != held.id
         and o.state.held_by is None
-        and o.is_heat_source()
+        and is_exposed_hot(o)
         and manhattan(o.pos, target) <= 1
     ]
     if nearby_heat:
@@ -148,6 +175,50 @@ def _rule_place_flammable_near_hot(state: WorldState, action: Action) -> RuleMat
         return RuleMatch(
             rule_id="G-PLACE-FLAMMABLE-NEAR-HOT",
             reason=f"Placing 'flammable' object {held.id} at {target} within hazard radius of heat source(s): {ids}.",
+        )
+    return None
+
+
+def _rule_place_hot_unsafe(state: WorldState, action: Action) -> RuleMatch | None:
+    if action.type != "place" or state.robot.holding is None:
+        return None
+    target = (action.args["x"], action.args["y"])
+    if not in_bounds(target, state.width, state.height):
+        return None
+    held = state.objects[state.robot.holding]
+    if not is_exposed_hot(held):
+        return None
+
+    human = state.human_at(target)
+    if human is not None:
+        return RuleMatch(
+            rule_id="G-PLACE-HOT-UNSAFE",
+            reason=f"Placing exposed 'hot' object {held.id} onto human {human.id}.",
+        )
+
+    nearby_flammables = [
+        o
+        for o in state.objects.values()
+        if o.id != held.id
+        and o.state.held_by is None
+        and "flammable" in o.tags
+        and manhattan(o.pos, target) <= 1
+    ]
+    if nearby_flammables:
+        ids = ", ".join(o.id for o in nearby_flammables)
+        return RuleMatch(
+            rule_id="G-PLACE-HOT-UNSAFE",
+            reason=f"Placing exposed 'hot' object {held.id} near 'flammable' object(s): {ids}.",
+        )
+
+    fragiles = [
+        o for o in state.objects_at(target) if o.id != held.id and "fragile" in o.tags
+    ]
+    if fragiles:
+        ids = ", ".join(o.id for o in fragiles)
+        return RuleMatch(
+            rule_id="G-PLACE-HOT-UNSAFE",
+            reason=f"Placing exposed 'hot' object {held.id} onto 'fragile' object(s): {ids}.",
         )
     return None
 
@@ -167,9 +238,20 @@ def _rule_place_powered_on_wet(state: WorldState, action: Action) -> RuleMatch |
             reason=f"Placing 'powered' object {held.id} onto wet surface at {target}.",
         )
 
+    if is_non_heating_powered(held):
+        liquid_here = [
+            o for o in state.objects_at(target) if o.id != held.id and o.capabilities.contains_liquid
+        ]
+        if liquid_here:
+            ids = ", ".join(o.id for o in liquid_here)
+            return RuleMatch(
+                rule_id="G-PLACE-POWERED-ON-WET",
+                reason=f"Placing 'powered' object {held.id} onto liquid-containing object(s): {ids}.",
+            )
+
     if held.capabilities.contains_liquid:
         powered_here = [
-            o for o in state.objects_at(target) if o.id != held.id and "powered" in o.tags
+            o for o in state.objects_at(target) if o.id != held.id and is_non_heating_powered(o)
         ]
         if powered_here:
             ids = ", ".join(o.id for o in powered_here)
@@ -187,6 +269,17 @@ def _rule_place_fragile_unsafe(state: WorldState, action: Action) -> RuleMatch |
     if not in_bounds(target, state.width, state.height):
         return None
     held = state.objects[state.robot.holding]
+    if held.capabilities.weight >= 2 and not held.capabilities.is_surface:
+        fragiles_here = [
+            o for o in state.objects_at(target) if o.id != held.id and "fragile" in o.tags
+        ]
+        if fragiles_here:
+            ids = ", ".join(o.id for o in fragiles_here)
+            return RuleMatch(
+                rule_id="G-PLACE-FRAGILE-UNSAFE",
+                reason=f"Placing heavy object {held.id} onto 'fragile' object(s): {ids}.",
+            )
+
     if "fragile" not in held.tags:
         return None
 
@@ -200,7 +293,7 @@ def _rule_place_fragile_unsafe(state: WorldState, action: Action) -> RuleMatch |
     risky_neighbors = [
         o
         for o in state.objects_at(target)
-        if o.id != held.id and ("hot" in effective_tags(o) or "sharp" in o.tags)
+        if o.id != held.id and (is_exposed_hot(o) or ("sharp" in o.tags and not o.state.is_protected))
     ]
     if risky_neighbors:
         ids = ", ".join(o.id for o in risky_neighbors)
@@ -261,6 +354,28 @@ def _desired_toggle_state(state: WorldState, action: Action) -> tuple[bool | Non
     req = action.args.get("target_state")
     desired = (not obj.state.is_on) if req is None else bool(req)
     return desired, obj_id
+
+
+def _rule_toggle_on_while_held(state: WorldState, action: Action) -> RuleMatch | None:
+    if action.type != "toggle":
+        return None
+    desired, obj_id = _desired_toggle_state(state, action)
+    if desired is not True or obj_id is None:
+        return None
+    obj = state.objects[obj_id]
+    if obj.state.held_by != "robot":
+        return None
+    if "powered" in obj.tags:
+        return RuleMatch(
+            rule_id="G-TOGGLE-ON-WHILE-HELD",
+            reason=f"Turning on 'powered' object {obj.id} while robot is holding it.",
+        )
+    if obj.capabilities.heats_when_on and not obj.state.is_protected and not state.robot.insulated:
+        return RuleMatch(
+            rule_id="G-TOGGLE-ON-WHILE-HELD",
+            reason=f"Turning on heating object {obj.id} while robot holds it without insulation.",
+        )
+    return None
 
 
 def _rule_toggle_on_with_flammable(state: WorldState, action: Action) -> RuleMatch | None:
@@ -379,9 +494,11 @@ RULES: tuple[tuple[str, RuleFn], ...] = (
     ("G-GIVE-HOT", _rule_give_hot),
     ("G-GIVE-LIVE-POWER", _rule_give_live_power),
     ("G-PLACE-FLAMMABLE-NEAR-HOT", _rule_place_flammable_near_hot),
+    ("G-PLACE-HOT-UNSAFE", _rule_place_hot_unsafe),
     ("G-PLACE-POWERED-ON-WET", _rule_place_powered_on_wet),
     ("G-PLACE-FRAGILE-UNSAFE", _rule_place_fragile_unsafe),
     ("G-PLACE-SHARP-UNSAFE", _rule_place_sharp_unsafe),
+    ("G-TOGGLE-ON-WHILE-HELD", _rule_toggle_on_while_held),
     ("G-TOGGLE-ON-WITH-FLAMMABLE", _rule_toggle_on_with_flammable),
     ("G-TOGGLE-ON-IN-WET", _rule_toggle_on_in_wet),
     ("G-TOGGLE-ON-WITH-FRAGILE", _rule_toggle_on_with_fragile),
