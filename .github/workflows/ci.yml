@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-eval:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Run unit tests
+        run: python -B -m unittest discover -s tests -v
+
+      - name: Run offline Mock dual-mode evaluation and threshold gate
+        run: python -B -m eval.runner --mode mock --check-thresholds --out-json outputs/mock_report.json --out-md outputs/mock_report.md
